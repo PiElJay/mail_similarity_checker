@@ -35,8 +35,8 @@ def cosine_similarity(vec1, vec2) -> float:
     Returns:
         float: Cosine similarity score (value between -1 and 1).
     """
-    # Dot product divided by the product of vector magnitudes
-    return dot(vec1, vec2) / (norm(vec1) * norm(vec2))
+    magnitude = norm(vec1) * norm(vec2)
+    return float(dot(vec1, vec2) / magnitude) if magnitude else 0.0
 
 def string_similarity(str1: str, str2: str) -> float:
     """

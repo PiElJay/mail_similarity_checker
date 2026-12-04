@@ -26,3 +26,7 @@ class SimilarityResponse(BaseModel):
     found_similar: bool  # True if a similar email exists, False otherwise
     email_id: Optional[str] = None  # ID of the similar email, if found
     similarity_score: Optional[float] = None  # Similarity score between the input and stored email
+
+class EMLSimilarityResponse(SimilarityResponse):
+    report_id: str
+    similarity_percent: float | None = None

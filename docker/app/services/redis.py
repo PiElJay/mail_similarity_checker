@@ -33,6 +33,7 @@ def get_all_emails_from_redis() -> list:
     emails = []
     for key in keys:
         # Fetch and deserialize each email's data
-        email_data = json.loads(redis_client.get(key))
-        emails.append((key, email_data))
+        raw_email = redis_client.get(key)
+        if raw_email is not None:
+            emails.append((key, json.loads(raw_email)))
     return emails

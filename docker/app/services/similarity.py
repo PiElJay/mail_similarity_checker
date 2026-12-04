@@ -1,73 +1,76 @@
-from app.utils import clean_html, cosine_similarity, string_similarity
-from app.services.redis import get_all_emails_from_redis, save_email_to_redis
+from base64 import b64encode
+from hashlib import sha256
+
 from sentence_transformers import SentenceTransformer
 
-# Modello SentenceTransformer
+from app.models import EmailRequest
+from app.services.redis import get_all_emails_from_redis, save_email_to_redis
+from app.utils import clean_html, cosine_similarity, string_similarity
+
 MODEL_NAME = "paraphrase-MiniLM-L6-v2"
 model = SentenceTransformer(MODEL_NAME)
 
-# Pesi delle componenti
 SENDER_WEIGHT = 0.2
 SUBJECT_WEIGHT = 0.3
 BODY_WEIGHT = 0.5
 SIMILARITY_THRESHOLD = 0.7
 
+
 def calculate_weighted_similarity(
-    sender1: str, sender2: str, 
-    subject1: str, subject2: str, 
-    body1_embedding, body2_embedding, 
-    body1: str, body2: str
+    sender1: str, sender2: str,
+    subject1: str, subject2: str,
+    body1_embedding, body2_embedding,
+    body1: str, body2: str,
 ) -> float:
-    """
-    Calcola la similarità pesata tra due email.
-    """
     sender_similarity = string_similarity(sender1, sender2)
     subject_similarity = string_similarity(subject1, subject2)
-    body_similarity_cosine = cosine_similarity(body1_embedding, body2_embedding)
+    body_similarity = cosine_similarity(body1_embedding, body2_embedding)
 
-    if body_similarity_cosine < 0.7:
-        body_similarity_text = string_similarity(body1, body2)
-        body_similarity = max(body_similarity_cosine, body_similarity_text)
-    else:
-        body_similarity = body_similarity_cosine
+    if body_similarity < 0.7:
+        body_similarity = max(body_similarity, string_similarity(body1, body2))
 
-    total_similarity = (
-        (sender_similarity * SENDER_WEIGHT) +
-        (subject_similarity * SUBJECT_WEIGHT) +
-        (body_similarity * BODY_WEIGHT)
+    return float(
+        sender_similarity * SENDER_WEIGHT
+        + subject_similarity * SUBJECT_WEIGHT
+        + body_similarity * BODY_WEIGHT
     )
-    return total_similarity
 
-async def check_similarity_logic(email):
-    """
-    Logica principale per controllare la similarità delle email.
-    """
-    body_text = clean_html(email.body)
+
+async def check_similarity_logic(
+    email: EmailRequest, *, raw_eml: bytes | None = None, body_is_html: bool = True
+) -> dict:
+    body_text = clean_html(email.body) if body_is_html else " ".join(email.body.split())
     body_embedding = model.encode(body_text)
+    result = {"found_similar": False}
+    best_score = SIMILARITY_THRESHOLD
 
-    for email_id, email_data in get_all_emails_from_redis():
-        similarity = calculate_weighted_similarity(
-            email.sender, email_data["sender"],
-            email.subject, email_data["subject"],
-            body_embedding, email_data["embedding"],
-            body_text, email_data["body"]
+    for email_id, stored_email in get_all_emails_from_redis():
+        score = calculate_weighted_similarity(
+            email.sender, stored_email["sender"],
+            email.subject, stored_email["subject"],
+            body_embedding, stored_email["embedding"],
+            body_text, stored_email["body"],
         )
+        if score < best_score or (result["found_similar"] and score == best_score):
+            continue
 
-        if similarity >= SIMILARITY_THRESHOLD:
-            return {
-                "found_similar": True,
-                "email_id": email_id,
-                "similarity_score": similarity
-            }
+        best_score = score
+        result = {"found_similar": True, "email_id": email_id, "similarity_score": score}
+        if raw_eml is None:
+            return result
 
-    # Nessuna email simile trovata: salva l'email
-    email_id = f"{email.sender}:{email.subject}"
-    email_data = {
+    report_data = {
         "sender": email.sender,
         "subject": email.subject,
         "body": body_text,
-        "embedding": body_embedding.tolist()
+        "embedding": body_embedding.tolist(),
     }
-    save_email_to_redis(email_id, email_data)
+    if raw_eml is None:
+        report_id = f"{email.sender}:{email.subject}"
+    else:
+        report_id = f"eml:{sha256(raw_eml).hexdigest()}"
+        report_data["eml_base64"] = b64encode(raw_eml).decode("ascii")
+        result["report_id"] = report_id
 
-    return {"found_similar": False}
+    save_email_to_redis(report_id, report_data)
+    return result
